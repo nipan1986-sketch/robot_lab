@@ -46,7 +46,7 @@ def command_levels_lin_vel(
         delta_command = torch.tensor([-0.1, 0.1], device=env.device)
 
         # If the tracking reward is above 80% of the maximum, increase the range of commands
-        if torch.mean(episode_sums[env_ids]) / env.max_episode_length_s > 0.8 * reward_term_cfg.weight:
+        if torch.mean(episode_sums[env_ids]) / env.max_episode_length_s > 0.5 * reward_term_cfg.weight:
             new_vel_x = torch.tensor(base_velocity_ranges.lin_vel_x, device=env.device) + delta_command
             new_vel_y = torch.tensor(base_velocity_ranges.lin_vel_y, device=env.device) + delta_command
 
@@ -85,7 +85,7 @@ def command_levels_ang_vel(
         delta_command = torch.tensor([-0.1, 0.1], device=env.device)
 
         # If the tracking reward is above 80% of the maximum, increase the range of commands
-        if torch.mean(episode_sums[env_ids]) / env.max_episode_length_s > 0.8 * reward_term_cfg.weight:
+        if torch.mean(episode_sums[env_ids]) / env.max_episode_length_s > 0.5 * reward_term_cfg.weight:
             new_ang_vel_z = torch.tensor(base_velocity_ranges.ang_vel_z, device=env.device) + delta_command
 
             # Clamp to ensure we don't exceed final ranges
@@ -95,3 +95,34 @@ def command_levels_ang_vel(
             base_velocity_ranges.ang_vel_z = new_ang_vel_z.tolist()
 
     return torch.tensor(base_velocity_ranges.ang_vel_z[1], device=env.device)
+
+
+def randomization_force_curriculum(
+    env: ManagerBasedRLEnv,
+    env_ids: Sequence[int],
+    event_term_name: str = "randomize_apply_external_force_torque",
+    initial_scale: float = 0.1,
+    final_scale: float = 1.0,
+    ramp_steps: int = 48000,
+) -> torch.Tensor:
+    """Linearly ramp force/torque randomization range from initial_scale to final_scale.
+
+    On the first call, the original force_range / torque_range from the event term are
+    cached on the env. Each subsequent call rewrites them as ``orig * scale``, where
+    ``scale`` ramps linearly with ``env.common_step_counter`` over ``ramp_steps``.
+    """
+    if not hasattr(env, "_orig_rand_force_range"):
+        term_cfg = env.event_manager.get_term_cfg(event_term_name)
+        env._orig_rand_force_range = tuple(term_cfg.params["force_range"])
+        env._orig_rand_torque_range = tuple(term_cfg.params["torque_range"])
+
+    progress = min(1.0, env.common_step_counter / max(1, ramp_steps))
+    scale = initial_scale + (final_scale - initial_scale) * progress
+
+    fr = env._orig_rand_force_range
+    tr = env._orig_rand_torque_range
+    term_cfg = env.event_manager.get_term_cfg(event_term_name)
+    term_cfg.params["force_range"] = (fr[0] * scale, fr[1] * scale)
+    term_cfg.params["torque_range"] = (tr[0] * scale, tr[1] * scale)
+
+    return torch.tensor(scale, device=env.device)
