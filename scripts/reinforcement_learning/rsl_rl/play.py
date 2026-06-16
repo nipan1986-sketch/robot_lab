@@ -11,6 +11,7 @@
 """Launch Isaac Sim Simulator first."""
 
 import argparse
+import re
 import sys
 
 from isaaclab.app import AppLauncher
@@ -44,6 +45,9 @@ cli_args.add_rsl_rl_args(parser)
 AppLauncher.add_app_launcher_args(parser)
 # parse the arguments
 args_cli, hydra_args = parser.parse_known_args()
+# Gymnasium registry uses ids ending in -v0 (e.g. RobotLab-...-500Hz-v0).
+if args_cli.task is not None and not re.search(r"-v\d+$", args_cli.task):
+    args_cli.task = args_cli.task + "-v0"
 # always enable cameras to record video
 if args_cli.video:
     args_cli.enable_cameras = True
@@ -162,7 +166,16 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
             print("[INFO] Unfortunately a pre-trained checkpoint is currently unavailable for this task.")
             return
     elif args_cli.checkpoint:
-        resume_path = retrieve_file_path(args_cli.checkpoint)
+        ckpt_arg = args_cli.checkpoint
+        resume_path = None
+        if os.path.isfile(ckpt_arg):
+            resume_path = os.path.abspath(ckpt_arg)
+        elif args_cli.load_run is not None:
+            candidate = os.path.join(log_root_path, args_cli.load_run, os.path.basename(ckpt_arg))
+            if os.path.isfile(candidate):
+                resume_path = os.path.abspath(candidate)
+        if resume_path is None:
+            resume_path = retrieve_file_path(ckpt_arg)
     else:
         resume_path = get_checkpoint_path(log_root_path, agent_cfg.load_run, agent_cfg.load_checkpoint)
 

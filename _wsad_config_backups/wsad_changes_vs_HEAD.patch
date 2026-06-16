@@ -1,0 +1,122 @@
+diff --git a/source/robot_lab/robot_lab/tasks/manager_based/locomotion/velocity/config/quadruped/zsibot_zsl1/rough_env_cfg.py b/source/robot_lab/robot_lab/tasks/manager_based/locomotion/velocity/config/quadruped/zsibot_zsl1/rough_env_cfg.py
+index a50c1e9..1197b3f 100644
+--- a/source/robot_lab/robot_lab/tasks/manager_based/locomotion/velocity/config/quadruped/zsibot_zsl1/rough_env_cfg.py
++++ b/source/robot_lab/robot_lab/tasks/manager_based/locomotion/velocity/config/quadruped/zsibot_zsl1/rough_env_cfg.py
+@@ -81,7 +81,7 @@ class ZsibotZSL1RoughEnvCfg(LocomotionVelocityRoughEnvCfg):
+         # Root penalties
+         self.rewards.lin_vel_z_l2.weight = -2.0
+         self.rewards.ang_vel_xy_l2.weight = -0.05
+-        self.rewards.flat_orientation_l2.weight = 0
++        self.rewards.flat_orientation_l2.weight = -2.0
+         self.rewards.base_height_l2.weight = 0
+         self.rewards.base_height_l2.params["target_height"] = 0.32
+         self.rewards.base_height_l2.params["asset_cfg"].body_names = [self.base_link_name]
+@@ -143,7 +143,7 @@ class ZsibotZSL1RoughEnvCfg(LocomotionVelocityRoughEnvCfg):
+             ("FL_FOOT_LINK", "RR_FOOT_LINK"),
+             ("FR_FOOT_LINK", "RL_FOOT_LINK"),
+         )
+-        self.rewards.upward.weight = 1.0
++        self.rewards.upward.weight = 0.0
+ 
+         # If the weight of rewards is 0, set rewards to None
+         if self.__class__.__name__ == "ZsibotZSL1RoughEnvCfg":
+@@ -156,10 +156,37 @@ class ZsibotZSL1RoughEnvCfg(LocomotionVelocityRoughEnvCfg):
+         # ------------------------------Curriculums------------------------------
+         # self.curriculum.command_levels_lin_vel.params["range_multiplier"] = (0.2, 1.0)
+         # self.curriculum.command_levels_ang_vel.params["range_multiplier"] = (0.2, 1.0)
+-        self.curriculum.command_levels_lin_vel = None
+-        self.curriculum.command_levels_ang_vel = None
++        self.curriculum.command_levels_lin_vel.params["range_multiplier"] = (0.2, 1.0)
++        self.curriculum.command_levels_ang_vel.params["range_multiplier"] = (0.2, 1.0)
+ 
+         # ------------------------------Commands------------------------------
+-        # self.commands.base_velocity.ranges.lin_vel_x = (-1.0, 1.0)
+-        # self.commands.base_velocity.ranges.lin_vel_y = (-0.5, 0.5)
+-        # self.commands.base_velocity.ranges.ang_vel_z = (-1.0, 1.0)
++        # WSAD curriculum: full range, curriculum scales lin up from 0.2; heading drives yaw
++        self.commands.base_velocity.ranges.lin_vel_x = (-1.0, 1.0)
++        self.commands.base_velocity.ranges.lin_vel_y = (-0.5, 0.5)
++        self.commands.base_velocity.ranges.ang_vel_z = (-1.0, 1.0)
++        self.commands.base_velocity.heading_command = True
++        self.commands.base_velocity.rel_standing_envs = 0.02
++
++
++@configclass
++class ZsibotZSL1Rough500HzEnvCfg(ZsibotZSL1RoughEnvCfg):
++    """Same rough task as :class:`ZsibotZSL1RoughEnvCfg` but **500 Hz** sim + policy step.
++
++    Uses ``sim.dt = 0.002`` s and ``decimation = 1`` so each env step is 2 ms (500 Hz), aligned with
++    high-rate deployment loops. Episode length in seconds is unchanged (``episode_length_s``); env
++    steps per episode scale as ``episode_length_s / (dt * decimation)``.
++    """
++
++    def __post_init__(self):
++        self.decimation = 1
++        self.sim.dt = 0.002
++        super().__post_init__()
++        # Avoid fetching remote UI assets during headless training
++        try:
++            self.commands.base_velocity.debug_vis = False
++            self.commands.base_velocity.goal_vel_visualizer_cfg = None
++            self.commands.base_velocity.current_vel_visualizer_cfg = None
++        except Exception:
++            pass
++        if self.__class__.__name__ == "ZsibotZSL1Rough500HzEnvCfg":
++            self.disable_zero_weight_rewards()
+diff --git a/source/robot_lab/robot_lab/tasks/manager_based/locomotion/velocity/mdp/curriculums.py b/source/robot_lab/robot_lab/tasks/manager_based/locomotion/velocity/mdp/curriculums.py
+index 7cdb794..8389a73 100644
+--- a/source/robot_lab/robot_lab/tasks/manager_based/locomotion/velocity/mdp/curriculums.py
++++ b/source/robot_lab/robot_lab/tasks/manager_based/locomotion/velocity/mdp/curriculums.py
+@@ -46,7 +46,7 @@ def command_levels_lin_vel(
+         delta_command = torch.tensor([-0.1, 0.1], device=env.device)
+ 
+         # If the tracking reward is above 80% of the maximum, increase the range of commands
+-        if torch.mean(episode_sums[env_ids]) / env.max_episode_length_s > 0.8 * reward_term_cfg.weight:
++        if torch.mean(episode_sums[env_ids]) / env.max_episode_length_s > 0.5 * reward_term_cfg.weight:
+             new_vel_x = torch.tensor(base_velocity_ranges.lin_vel_x, device=env.device) + delta_command
+             new_vel_y = torch.tensor(base_velocity_ranges.lin_vel_y, device=env.device) + delta_command
+ 
+@@ -85,7 +85,7 @@ def command_levels_ang_vel(
+         delta_command = torch.tensor([-0.1, 0.1], device=env.device)
+ 
+         # If the tracking reward is above 80% of the maximum, increase the range of commands
+-        if torch.mean(episode_sums[env_ids]) / env.max_episode_length_s > 0.8 * reward_term_cfg.weight:
++        if torch.mean(episode_sums[env_ids]) / env.max_episode_length_s > 0.5 * reward_term_cfg.weight:
+             new_ang_vel_z = torch.tensor(base_velocity_ranges.ang_vel_z, device=env.device) + delta_command
+ 
+             # Clamp to ensure we don't exceed final ranges
+@@ -95,3 +95,34 @@ def command_levels_ang_vel(
+             base_velocity_ranges.ang_vel_z = new_ang_vel_z.tolist()
+ 
+     return torch.tensor(base_velocity_ranges.ang_vel_z[1], device=env.device)
++
++
++def randomization_force_curriculum(
++    env: ManagerBasedRLEnv,
++    env_ids: Sequence[int],
++    event_term_name: str = "randomize_apply_external_force_torque",
++    initial_scale: float = 0.1,
++    final_scale: float = 1.0,
++    ramp_steps: int = 48000,
++) -> torch.Tensor:
++    """Linearly ramp force/torque randomization range from initial_scale to final_scale.
++
++    On the first call, the original force_range / torque_range from the event term are
++    cached on the env. Each subsequent call rewrites them as ``orig * scale``, where
++    ``scale`` ramps linearly with ``env.common_step_counter`` over ``ramp_steps``.
++    """
++    if not hasattr(env, "_orig_rand_force_range"):
++        term_cfg = env.event_manager.get_term_cfg(event_term_name)
++        env._orig_rand_force_range = tuple(term_cfg.params["force_range"])
++        env._orig_rand_torque_range = tuple(term_cfg.params["torque_range"])
++
++    progress = min(1.0, env.common_step_counter / max(1, ramp_steps))
++    scale = initial_scale + (final_scale - initial_scale) * progress
++
++    fr = env._orig_rand_force_range
++    tr = env._orig_rand_torque_range
++    term_cfg = env.event_manager.get_term_cfg(event_term_name)
++    term_cfg.params["force_range"] = (fr[0] * scale, fr[1] * scale)
++    term_cfg.params["torque_range"] = (tr[0] * scale, tr[1] * scale)
++
++    return torch.tensor(scale, device=env.device)
